@@ -78,6 +78,7 @@ static CONFIG_INT("filmroll.plate",     plate_enabled,    1);
 static CONFIG_INT("filmroll.lvui",      lvui_enabled,     1);    /* the modern LiveView screen (cards over the picture), with the modern style */
 static CONFIG_INT("filmroll.portrait",  portrait_cfg,     1);
 static CONFIG_INT("filmroll.style",     plate_style,      1);    /* back screen: 0 classic, 1 modern (the default) */
+static CONFIG_INT("filmroll.homestyle", home_style_cfg,  -1);   /* Home: -1 not chosen yet (the first Home shows the styles), 0 orbit, 1 live tiles, 2 PlayStation bar */
 static CONFIG_INT("filmroll.grain",     grain_cfg,        0);
 static CONFIG_INT("filmroll.halation",  halation_cfg,     0);
 static CONFIG_INT("filmroll.debug",     debug_log,        1);
@@ -1202,6 +1203,7 @@ static int *setting_var(int s)
         case FS_PORTRAIT:   return &portrait_cfg;
         case FS_PLATE_STYLE: return &plate_style;
         case FS_LVUI:       return &lvui_enabled;
+        case FS_HOMESTYLE:  return &home_style_cfg;
         case FS_GRAIN:      return &grain_cfg;
         case FS_HALATION:   return &halation_cfg;
     }
@@ -1424,6 +1426,13 @@ void fos_port_action(int action, int a, int b)
             selftest();
             break;
     }
+}
+
+/* the status bar: pictures left on the card and the battery, -1 when the camera can't say */
+void fos_port_camera_status(int *shots, int *battery)
+{
+    *shots = avail_shot > 0 ? avail_shot : -1;
+    *battery = GetBatteryLevel ? GetBatteryLevel() : -1;
 }
 
 void fos_port_clock(char *buf, int size)

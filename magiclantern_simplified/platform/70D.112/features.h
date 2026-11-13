@@ -33,3 +33,6 @@
 /* Audio Features */
 #define FEATURE_AUDIO_METERS
 #define FEATURE_AUDIO_REMOTE_SHOT
+
+/* film camera mode (src/filmroll.c) */
+#define FEATURE_FILMROLL

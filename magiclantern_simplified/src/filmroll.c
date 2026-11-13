@@ -78,6 +78,7 @@ static CONFIG_INT("filmroll.plate",     plate_enabled,    1);
 static CONFIG_INT("filmroll.lvui",      lvui_enabled,     1);    /* the modern LiveView screen (cards over the picture), with the modern style */
 static CONFIG_INT("filmroll.portrait",  portrait_cfg,     1);
 static CONFIG_INT("filmroll.style",     plate_style,      1);    /* back screen: 0 classic, 1 modern (the default) */
+static CONFIG_INT("filmroll.homestyle", home_style_cfg,  -1);   /* Home: -1 not chosen yet (the first Home shows the styles), 0 orbit, 1 live tiles, 2 PlayStation bar */
 static CONFIG_INT("filmroll.grain",     grain_cfg,        0);
 static CONFIG_INT("filmroll.halation",  halation_cfg,     0);
 static CONFIG_INT("filmroll.debug",     debug_log,        1);
@@ -816,7 +817,7 @@ static void film_ui_open(int open)
     if (show_logo)
     {
         film_logo_draw(1);                          /* and again once the bitmap layer is ours */
-        msleep(450);                                /* a moment to read it before the shutter opens */
+        if (logo_bits) msleep(450);                 /* a moment to read it before the shutter opens */
     }
     ui_last_mode_poke = get_ms_clock();
     dbg("open %d: cover %d, switch %d ms, layer on %d ms, total %d ms", open, covered, t1 - t0, t2 - t1, ui_last_mode_poke - t0);
@@ -892,13 +893,15 @@ static void ui_task(int open)
         fake_simple_button(BGMT_MENU);
 }
 
+/* 0 not tried, 1 loaded, 2 file missing, 3 not usable */
+static int fonts_state;
 static void open_ui(int screen)
 {
     if (ui_running)
         return;
     if (!fos_fonts_ready())
     {
-        NotifyBox(5000, "Film OS: ML/DATA/" FOS_FONT_FILE " is missing");
+        NotifyBox(5000, fonts_state == 2 ? "Film OS: ML/DATA/" FOS_FONT_FILE " is missing" : "Film OS: " FOS_FONT_FILE " could not be loaded");
         return;
     }
     ui_running = 1;
@@ -1200,6 +1203,7 @@ static int *setting_var(int s)
         case FS_PORTRAIT:   return &portrait_cfg;
         case FS_PLATE_STYLE: return &plate_style;
         case FS_LVUI:       return &lvui_enabled;
+        case FS_HOMESTYLE:  return &home_style_cfg;
         case FS_GRAIN:      return &grain_cfg;
         case FS_HALATION:   return &halation_cfg;
     }
@@ -1384,23 +1388,6 @@ static void selftest()
         else { free(a); free(b); }
     }
 
-    /* the Game Boy-shaped loop: what a Game Boy emulator core would roughly cost, with its memory in each heap */
-    const int steps = 4 * 1000 * 1000, gbmem = fos_bench_gb_mem();
-    for (int pass = 0; pass < 2; pass++)
-    {
-        uint8_t *m = pass ? tmp_malloc(gbmem) : malloc(gbmem);
-        if (!m) { dbg("selftest: game boy loop, %s: no memory", pass ? "tmp_malloc" : "malloc"); continue; }
-        fos_bench_fill(m, gbmem);
-        t = get_ms_clock();
-        sink += fos_bench_gb(m, steps);
-        int ms = get_ms_clock() - t;
-        /* a Game Boy does about 1.05 million instructions a second; an emulator also draws and runs timers, so it wants
-         * several times that headroom from this loop alone */
-        int per_s = ms ? (int) ((long long) steps * 1000 / ms) : 0;
-        dbg("selftest: game boy loop, memory in %s: %d steps in %d ms = %d k steps/s = %d.%d x a Game Boy's pace",
-            pass ? "tmp_malloc" : "malloc", steps, ms, per_s / 1000, per_s / 1050000, (per_s / 105000) % 10);
-        if (pass) tmp_free(m); else free(m);
-    }
     (void) sink;
     bake_profile();
     dbg("selftest: end");
@@ -1439,6 +1426,13 @@ void fos_port_action(int action, int a, int b)
             selftest();
             break;
     }
+}
+
+/* the status bar: pictures left on the card and the battery, -1 when the camera can't say */
+void fos_port_camera_status(int *shots, int *battery)
+{
+    *shots = avail_shot > 0 ? avail_shot : -1;
+    *battery = GetBatteryLevel ? GetBatteryLevel() : -1;
 }
 
 void fos_port_clock(char *buf, int size)
@@ -2142,21 +2136,26 @@ static void load_fonts()
     uint8_t *raw = read_entire_file("ML/DATA/" FOS_FONT_FILE, &size);
     if (!raw)
     {
+        fonts_state = 2;
         dbg("fonts: ML/DATA/%s not found", FOS_FONT_FILE);
         return;
     }
     uint8_t *blob = malloc(size);       /* cached memory, for drawing */
-    if (blob)
+    int copied = blob != 0;
+    if (blob) memcpy(blob, raw, size);
+    else blob = raw;                    /* small heap (EOS M): draw from the file's own buffer */
+    if (fos_fonts_load(blob, size))
     {
-        memcpy(blob, raw, size);
-        if (!fos_fonts_load(blob, size))
-        {
-            free(blob);
-            blob = 0;
-        }
+        fonts_state = 1;
+        if (copied) fio_free(raw);
     }
-    fio_free(raw);
-    dbg("fonts: %d bytes, %s", size, blob ? "loaded" : "not usable");
+    else
+    {
+        fonts_state = 3;
+        if (copied) free(blob);
+        fio_free(raw);
+    }
+    dbg("fonts: %d bytes, %s%s", size, fonts_state == 1 ? "loaded" : "not usable", copied ? "" : " (no heap, using the file buffer)");
 }
 
 /* the first start (no look chosen yet) opens on Cold Vibes; a card without it falls back to the first film */
@@ -2183,16 +2182,17 @@ static void load_films()
         return;
     }
     uint8_t *blob = malloc(size);
-    if (blob)
+    int copied = blob != 0;
+    if (copied) memcpy(blob, raw, size);
+    else blob = raw;                    /* small heap: the films point into the file's own buffer */
+    if (!fos_films_load(blob, size))
     {
-        memcpy(blob, raw, size);
-        if (!fos_films_load(blob, size))
-        {
-            free(blob);
-            blob = 0;
-        }
+        if (copied) free(blob);
+        fio_free(raw);
+        blob = 0;
     }
-    fio_free(raw);
+    else if (copied)
+        fio_free(raw);
     dbg("films: %d (%d bytes, %s)", fos_nfilms, size, blob ? "loaded" : "not usable");
     resolve_default_look();
 }

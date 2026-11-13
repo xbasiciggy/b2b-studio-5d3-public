@@ -189,25 +189,21 @@ static void stage_bg(int y0, int y1)
     }
 }
 
-/* where film i stands for carousel offset d (films from the middle) */
+/* A shop shelf: the films stand in a row on the plank, the chosen one stepped forward and a little larger. */
+#define SHELF_PITCH 150         /* from one plank to the next */
+#define SHOP_CP     118         /* from one canister to the next */
+#define SHOP_SC     0.60f
 static void pose_of(float d, struct fos_can_pose *p, float lift, float spread)
 {
-    float ad = absf(d);
-    float n = clampf(ad, 0, 1), f = clampf(ad - 1, 0, 1.8f);
-    float sx = d < 0 ? -1 : 1;
-    float x = 360 + sx * (n * 192 + f * 122) * spread;
-    float scale = 1.0f - n * 0.27f - f * 0.17f;
-    float light = 1.0f - n * 0.42f - f * 0.30f;
-    float rot = d * 0.085f;                         /* turns: faces the middle */
-    p->cx8 = (int) (x * 256);
-    p->floor_y = (int) (FLOOR_Y - n * 12 - f * 8 - lift);
-    p->scale = (int) (scale * 256);
-    p->rot = (int) (rot * 65536);
-    p->light = (int) (clampf(light, 0, 1) * 256);
+    float ad = absf(d), sel = clampf(1 - ad, 0, 1);
+    p->cx8 = (int) ((360 + d * SHOP_CP * spread) * 256);
+    p->floor_y = (int) (FLOOR_Y + 3 * sel - lift);
+    p->scale = (int) (SHOP_SC * (1 + 0.16f * sel) * 256);
+    p->rot = (int) (d * 0.03f * 65536);
+    p->light = (int) (clampf(1 - ad * 0.1f, 0.55f, 1) * 256);
     p->leader = 256;
     p->fast = absf(pos.v) > 1.2f;      /* films a second: too quick to see the fine print */
-    /* the middle one is mirrored in the floor, fading as it leaves */
-    p->reflect = (int) (64 * clampf(1.25f - absf(d), 0, 1));
+    p->reflect = 0;
 }
 
 /* a soft contact shadow under a canister */
@@ -556,7 +552,7 @@ static void draw_canisters(float lift_mid, float spread, float fade_sides, int l
     for (int i = 0; i < nlist && n < 8; i++)
     {
         float d = i - pos.x;
-        if (absf(d) > 2.7f) continue;
+        if (absf(d) > 3.3f) continue;
         order[n].i = i; order[n].d = d; n++;
     }
     /* far ones first */
@@ -638,18 +634,6 @@ static void draw_static(int alpha)
                         { "SET", "Select" }, { "MENU", "Back" },
                         { "PLAY", "Sample" } };
     if (alpha >= OPAQUE) ui_hints(h, has_samples ? 6 : 5);
-    /* the shelves, this one lit */
-    int tw = 0;
-    for (int g = 0; g < FOS_NGROUPS; g++) tw += fos_text_w(&fos_font_xs, fos_group_names[g], 64) + (g ? 30 : 0);
-    int tx = 360 - tw / 2;
-    for (int tab = 0; tab < FOS_NGROUPS; tab++)
-    {
-        int g = fos_group_order[tab];
-        int w = fos_text_w(&fos_font_xs, fos_group_names[g], 64);
-        fos_text(cv, &fos_font_xs, tx, TABS_Y, fos_group_names[g], g == group ? C_ACCENT : C_TEXT3, alpha, 64);
-        if (g == group) fos_rrect(cv, tx + w / 2 - 8, TABS_Y + 6, 16, 3, 1, C_ACCENT, alpha);
-        tx += w + 30;
-    }
     for (int i = 0; i < 3; i++)
     {
         int exp = i == 2;
@@ -664,10 +648,48 @@ static void draw_static(int alpha)
 
 /* the stage and everything that doesn't move, drawn once; while a roll
  * loads, only the stage stays */
+/* a plank, and the shelf's sign hanging above its own canisters (lit on the shelf you are on) */
+static void shop_plank(int y, int g, int lit)
+{
+    fos_fill(cv, 0, y, FOS_W, 10, FC(RAMP_ORANGE, 34));
+    fos_fill(cv, 0, y, FOS_W, 2, FC(RAMP_ORANGE, 64));
+    fos_fill(cv, 0, y + 10, FOS_W, 4, FC(RAMP_GRAY, 6));
+    int sy = y - SHELF_PITCH + 20;
+    if (sy < STATUS_H + 4) return;
+    const char *nm = fos_group_names[g];
+    int w = fos_text_w(&fos_font_xs, nm, 64) + 22;
+    fos_rrect(cv, 20, sy, w, 22, 5, lit ? C_ACCENT : FC(RAMP_GRAY, 20), OPAQUE);
+    fos_text(cv, &fos_font_xs, 31, sy + 16, nm, lit ? C_TEXT : C_TEXT3, OPAQUE, 64);
+}
+
+/* the shelf above, dim and still, its plank, the light under it, and this shelf's plank: drawn once into the background */
+static void shop_shelves()
+{
+    int at = 0, up = FLOOR_Y - SHELF_PITCH;
+    for (int i = 0; i < FOS_NGROUPS; i++) if (fos_group_order[i] == group) at = i;
+    if (at > 0)
+    {
+        int g = fos_group_order[at - 1], n = 0, ids[5];
+        for (int i = 0; i < fos_nfilms && n < 5; i++) if (fos_films[i].group == g) ids[n++] = i;
+        struct fos_canvas save = *cv;
+        fos_clip(cv, 0, STATUS_H, FOS_W, up + 14);
+        for (int k = 0; k < n; k++)
+        {
+            struct fos_can_pose p = { (360 + (k - 2) * SHOP_CP) * 256, up, (int) (SHOP_SC * 256), (k - 2) * 1966, 70, 256, 0, 0 };
+            fos_can_draw(cv, ui_can(ids[k]), &p);
+        }
+        *cv = save;
+        shop_plank(up, g, 0);
+    }
+    fos_fill(cv, 0, up + 14, FOS_W, 1, FC(RAMP_AMBER, 150));
+    shop_plank(FLOOR_Y, group, 1);
+}
+
 static void bake()
 {
     stage_bg(0, FOS_H);
     ui_to_bg(1);
+    shop_shelves();
     ui_status_bar("FILM");
     chips_layout();
     if (!loading) draw_static(OPAQUE);

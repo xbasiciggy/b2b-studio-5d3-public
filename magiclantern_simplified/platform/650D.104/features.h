@@ -29,3 +29,6 @@
 #define FEATURE_FOCUS_PEAK_DISP_FILTER
 
 #define FEATURE_CROP_MODE_HACK
+
+/* film camera mode (src/filmroll.c) */
+#define FEATURE_FILMROLL

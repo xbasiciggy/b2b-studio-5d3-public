@@ -186,28 +186,58 @@ void ui_status_bar(const char *title)
         fos_line(cv, x0, y0, x1, y1, 400, C_ACCENT, OPAQUE);
     }
     int x = fos_text(cv, &fos_font_xs, 42, y, FOS_NAME, C_TEXT2, OPAQUE, 40) + 42;
+    /* the time, just after the name */
+    char clock[16];
+    fos_port_clock(clock, sizeof(clock));
+    fos_fill(cv, x + 12, 12, 1, 14, C_LINE);
+    x += 25 + fos_text(cv, &fos_font_mdb, x + 25, y + 1, clock, C_TEXT, OPAQUE, 0);
     if (title && *title)
     {
         fos_fill(cv, x + 12, 12, 1, 14, C_LINE);
-        fos_text(cv, &fos_font_xs, x + 25, y, title, C_TEXT3, OPAQUE, 40);
+        fos_text(cv, &fos_font_xs, x + 25, y, title, C_ACCENT, OPAQUE, 40);
     }
+    if (!ui_status_live) ui_status_right();
+}
 
-    /* right: the roll in the camera and the time */
-    char clock[16], buf[48];
-    fos_port_clock(clock, sizeof(clock));
-    int rx = FOS_W - 24;
-    rx -= fos_text_r(cv, &fos_font_mdb, rx, y + 1, clock, C_TEXT, OPAQUE, 0) + 18;
-    if (ui_roll.loaded)
+/* pictures left on the card and the battery (percent), -1 when the camera can't say; filmroll.c has the camera's */
+__attribute__((weak)) void fos_port_camera_status(int *shots, int *battery) { *shots = -1; *battery = -1; }
+
+int ui_status_live;     /* the screen draws the right side itself and keeps it current (Home) */
+
+/* the right of the status bar: baking, shots left, the battery; each value centred under its label */
+void ui_status_right(void)
+{
+    struct fos_bake_info bi;
+    int shots, batt;
+    char buf[24];
+    fos_port_bake_info(&bi);
+    fos_port_camera_status(&shots, &batt);
+    /* the battery: a bigger case with its percentage inside, the charge filling behind it */
+    fos_rrect_line(cv, 652, 10, 40, 19, 4, 1, C_TEXT2, OPAQUE);
+    fos_rrect(cv, 693, 16, 3, 7, 1, C_TEXT2, OPAQUE);
+    if (batt >= 0)
     {
-        int left = ui_roll.exposures - ui_roll.shot;
-        if (left > 0)
-            snprintf(buf, sizeof(buf), "%s  %d/%d", fos_films[ui_roll.film].name, ui_roll.shot, ui_roll.exposures);
-        else
-            snprintf(buf, sizeof(buf), "%s  END OF ROLL", fos_films[ui_roll.film].name);
-        int w = fos_text_w(&fos_font_xs, buf, 16);
-        fos_rrect(cv, rx - w - 24, 9, w + 24, 20, 10, C_PANEL, OPAQUE);
-        fos_disc(cv, (rx - w - 14) * 256, 19 * 256, 3 * 256, left > 0 ? C_ACCENT : C_RED, OPAQUE);
-        fos_text(cv, &fos_font_xs, rx - w - 6, y - 1, buf, C_TEXT2, OPAQUE, 16);
+        fos_rrect(cv, 654, 12, fos_clamp(batt, 6, 100) * 36 / 100, 15, 2, batt <= 15 ? C_ACCENT : FC(RAMP_GRAY, 70), OPAQUE);
+        snprintf(buf, sizeof(buf), "%d%%", fos_clamp(batt, 0, 100));
+        fos_text_c(cv, &fos_font_xs, 672, 24, buf, C_TEXT, OPAQUE, 0);
+    }
+    fos_text_c(cv, &fos_font_xs, 600, 17, "SHOTS LEFT", C_TEXT3, OPAQUE, 16);
+    if (shots < 0) snprintf(buf, sizeof(buf), "--");
+    else if (shots >= 1000) snprintf(buf, sizeof(buf), "%d,%03d", shots / 1000, shots % 1000);
+    else snprintf(buf, sizeof(buf), "%d", shots);
+    fos_text_c(cv, &fos_font_sm, 600, 35, buf, C_TEXT, OPAQUE, 0);
+    fos_fill(cv, 552, 12, 1, 22, C_LINE);
+    if (bi.queued)
+    {
+        snprintf(buf, sizeof(buf), "BAKING %d", bi.queued);
+        fos_text_c(cv, &fos_font_xs, 504, 17, buf, C_TEXT3, OPAQUE, 16);
+        fos_rrect(cv, 475, 26, 58, 4, 2, C_PANEL_HI, OPAQUE);
+        fos_rrect(cv, 475, 26, fos_clamp(bi.percent, 7, 100) * 58 / 100, 4, 2, C_ACCENT, OPAQUE);
+    }
+    else
+    {
+        fos_text_c(cv, &fos_font_xs, 504, 17, "BAKING", C_TEXT3, OPAQUE, 16);
+        fos_text_c(cv, &fos_font_sm, 504, 35, "Ready", C_TEXT2, OPAQUE, 0);
     }
 }
 

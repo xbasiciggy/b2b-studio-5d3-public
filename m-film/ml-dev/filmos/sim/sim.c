@@ -39,7 +39,7 @@ static int settings[FS_COUNT] = {
     [FS_HUD] = 1, [FS_LEDS] = 1, [FS_FOCUS] = 1, [FS_WIND] = 1,
     [FS_APKEYS] = 0, [FS_LENS_WIDE] = 6, [FS_FSTOP] = 10,
     [FS_STARTUP] = 2, [FS_PLAYLOCK] = 1, [FS_BOOTANIM] = 1, [FS_DEBUG] = 0,
-    [FS_FILM] = 0, [FS_EXP] = 0, [FS_THEME] = 0, [FS_PLATE] = 1, [FS_PORTRAIT] = 1, [FS_GRAIN] = 0, [FS_HALATION] = 0,
+    [FS_FILM] = 0, [FS_EXP] = 0, [FS_THEME] = 0, [FS_HOMESTYLE] = 0, [FS_PLATE] = 1, [FS_PORTRAIT] = 1, [FS_GRAIN] = 0, [FS_HALATION] = 0,
 };
 static struct fos_roll roll = { 1, 12, 1, 36, 14, 0, "2026-10-21 18:02", 3,
     { { 14, "21:47", "2" }, { 13, "21:40", "2" }, { 12, "21:33", "2.8" } } };
@@ -192,6 +192,12 @@ const uint8_t *fos_port_logo(int *w,int *h)
     if(!bits)return 0;*w=lw;*h=lh;return bits;
 }
 
+void fos_port_camera_status(int *shots, int *battery)
+{
+    *shots = getenv("FOS_SHOTS") ? atoi(getenv("FOS_SHOTS")) : 1284;
+    *battery = getenv("FOS_BATTERY") ? atoi(getenv("FOS_BATTERY")) : 78;
+}
+
 void fos_port_bake_info(struct fos_bake_info *info)
 {
     memset(info,0,sizeof(*info));info->remaining=-1;
@@ -212,6 +218,7 @@ int main(int argc, char **argv)
     if (strcmp(outdir, "-")) mkdir(outdir, 0755);
     int open = FOS_OPEN_SHELF;
     if (getenv("FOS_THEME")) settings[FS_THEME] = atoi(getenv("FOS_THEME"));
+    if (getenv("FOS_HOMESTYLE")) settings[FS_HOMESTYLE] = atoi(getenv("FOS_HOMESTYLE"));
     FILE *f = fopen(argv[1], "r");
     if (!f) { perror(argv[1]); return 1; }
     char line[256];

@@ -66,6 +66,9 @@ void ui_bg_restore(int x, int y, int w, int h);
 void ui_to_bg(int on);              /* widgets draw into ui_bg instead of the screen */
 void ui_bg_plain();                 /* the usual dark backdrop into ui_bg */
 void ui_status_bar(const char *title);
+void ui_status_right(void);         /* baking, shots left, battery: drawn by ui_status_bar unless ui_status_live */
+extern int ui_status_live;
+void fos_port_camera_status(int *shots, int *battery);
 
 struct hint { const char *key; const char *label; };
 void ui_hints(const struct hint *h, int n);

@@ -114,7 +114,9 @@ FEATURE_LV_CRAZY_COLORS FEATURE_DEFISHING_PREVIEW FEATURE_ANAMORPHIC_PREVIEW FEA
 FEATURE_PLAY_EXPOSURE_FUSION FEATURE_PLAY_COMPARE_IMAGES FEATURE_PLAY_TIMELAPSE FEATURE_PLAY_EXPOSURE_ADJUST
 FEATURE_SCREENSHOT FEATURE_DONT_CLICK_ME FEATURE_SHOW_TASKS FEATURE_SHOW_CPU_USAGE FEATURE_SHOW_GUI_EVENTS
 FEATURE_SHOW_IMAGE_BUFFERS_INFO FEATURE_SHOW_FREE_MEMORY FEATURE_SHOW_EDMAC_INFO""".split()
-ML_TOOLS_CUT_CAMERAS = ("5D2.212",)
+ML_TOOLS_CUT_CAMERAS = ("5D2.212", "EOSM.202")
+# a camera whose own code needs one of them keeps it (EOS M: its LiveView frame-rate code)
+ML_TOOLS_KEEP = {"EOSM.202": ("FEATURE_FPS_OVERRIDE", "FEATURE_FPS_RAMPING")}
 
 
 def platform(name):
@@ -128,7 +130,7 @@ def platform(name):
         print(f"  platform/{name}/features.h: already applied")
     if name in ML_TOOLS_CUT_CAMERAS and "tools the film OS never reaches" not in p.read_text():
         p.write_text(p.read_text().rstrip("\n") + "\n\n/* Magic Lantern tools the film OS never reaches (fork/apply_fork.py) */\n"
-                     + "".join(f"#undef {f}\n" for f in ML_TOOLS_CUT) + "\n")
+                     + "".join(f"#undef {f}\n" for f in ML_TOOLS_CUT if f not in ML_TOOLS_KEEP.get(name, ())) + "\n")
         print(f"  platform/{name}/features.h: tools cut")
     # our objects. Rewritten every time (older versions of this fork
     # listed only filmroll.o), so the list always matches the sources.

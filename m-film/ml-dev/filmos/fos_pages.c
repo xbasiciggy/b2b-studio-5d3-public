@@ -1,12 +1,13 @@
 /* fos_pages: home, the settings pages and the roll in the camera.
  *
- * Home is the film OS's main menu: the roll you are shooting on the left
- * (its canister slowly turning), the places you can go on the right. The
+ * Home is the film OS's main menu: the loaded film's canister turning in
+ * the middle, the places you can go on an arc around it. The
  * settings pages replace the Magic Lantern menu; every row is a toggle,
  * a choice or an action, and the highlight glides between rows.
  */
 
 #include "fos_ui.h"
+#include "fos_studio.h"
 #include <string.h>
 #include <math.h>
 
@@ -25,194 +26,610 @@ static void row_highlight(int x, int w, float y, int h)
     fos_rrect(cv, x, yi + 10, 3, h - 20, 1, C_ACCENT, OPAQUE);
 }
 
-/* ---------------------------------------------------------------- the film card */
-
-#define CARD_X   24
-#define CARD_Y   52
-#define CARD_W   268
-#define CARD_H   378
-
-#define CAN_FLOOR (CARD_Y + 210)
-#define CAN_SCALE 186
-
-/* the canister in the card, turning slowly (a turn every 24 s) */
-static void card_canister(int t_ms)
-{
-    struct fos_can *c = ui_can(fos_clamp(fos_port_get(FS_FILM),0,fos_nfilms-1));
-    struct fos_can_pose p = { (CARD_X + CARD_W / 2) * 256, CAN_FLOOR, CAN_SCALE, 0, 256, 256, 70, 0 };
-    p.rot = (int) ((int64_t) t_ms * 65536 / 24000);
-    fos_can_draw(cv, c, &p);
-}
-
-/* the box the turning canister lives in */
-static void card_canister_box(int *x0, int *y0, int *x1, int *y1)
-{
-    int cx = CARD_X + CARD_W / 2;
-    int w = fos_can_width(CAN_SCALE), h = fos_can_height(CAN_SCALE);
-    *x0 = cx - w / 2 - 50; *x1 = cx + w / 2 + 56;
-    *y0 = CAN_FLOOR - h - 4; *y1 = CAN_FLOOR + 34;
-}
-
-/* the roll in the camera, everything but the canister: a counter and a
- * strip of frames */
-static void film_card()
-{
-    fos_rrect(cv,CARD_X,CARD_Y,CARD_W,CARD_H,18,FC(RAMP_GRAY,15),OPAQUE);
-    int film=fos_clamp(fos_port_get(FS_FILM),0,fos_nfilms-1),cx=CARD_X+CARD_W/2;
-    fos_text_c(cv,&fos_font_xs,cx,CARD_Y+26,"SELECTED LOOK",C_TEXT3,OPAQUE,48);
-    fos_text_c(cv,&fos_font_xs,cx,CARD_Y+250,fos_films[film].brand,C_ACCENT,OPAQUE,48);
-    fos_text_c(cv,&fos_font_lg,cx,CARD_Y+282,fos_films[film].name,C_TEXT,OPAQUE,0);
-    fos_text_c(cv,&fos_font_sm,cx,CARD_Y+323,"Shoot and bake JPEG",C_TEXT2,OPAQUE,0);
-}
-
 /* ---------------------------------------------------------------- home */
+/* Home comes in three styles, chosen in System > Home style (and the first time Home opens): the orbit, live tiles, and a
+ * PlayStation-style bar. The picker shows each one live before one is kept. All three show the loaded film's canister turning,
+ * the six places, the bake under way and, for a few seconds after a bake ends, a card with the finished picture's name.
+ * Only the parts that move are redrawn. */
 
 enum { H_FILM, H_IMAGES, H_BAKE, H_FINDER, H_LENS, H_SYSTEM, H_COUNT };   /* the last three open the Viewfinder, Lens and System settings pages */
+enum { HS_ORBIT, HS_TILES, HS_XMB, HS_COUNT };
+#define ACT_HOME_STYLE   101            /* System > Home style: opens the picker (handled with the pages) */
+#define SYS_HOME_ROW     7              /* where Home style sits in System */
 
+static const char *const home_style_names[HS_COUNT] = { "Orbit", "Live tiles", "PlayStation bar" };
+static const char *const home_titles[H_COUNT] = { "FILM", "IMAGES", "DEVELOP", "VIEWFINDER", "LENS", "SYSTEM" };
+static const char *const home_subs[H_COUNT] = { "Choose a film for this roll", "Your baked JPEGs", "Bakes in progress and the queue",
+                                                "Meter and LEDs in LiveView", "Aperture for manual lenses", "Colours, start up, Canon menu" };
+static const int home_icons[H_COUNT] = { ICON_FILM, ICON_PRINTS, ICON_ROLL, ICON_FINDER, ICON_LENS, ICON_SYSTEM };
+
+/* the rows of the settings pages, for the PlayStation bar's lists (defined with the pages below) */
+static int xmb_page_count(int p);
+static const char *xmb_page_label(int p, int i);
+static void xmb_page_value(int p, int i, char *b, int n);
+
+static int home_style;              /* the style being drawn: the setting, or the one being previewed */
+static int home_pick;               /* choosing a style: left and right show them, SET keeps one */
+static int home_pick_sys;           /* ... opened from System (MENU goes back there), not the first time */
 static int home_sel;
-static struct spring home_hl;
+static struct spring home_hl;       /* where the highlight is, a fraction between two places while it moves */
+static struct spring xmb_y;         /* PlayStation bar: the list's row */
+static int xmb_item;
 static int home_t, home_spun;
 static int home_spin;               /* the canister's turn is due */
 static int home_full = 1;           /* next frame redraws everything */
-static int home_list = 1;           /* ... the list on the right */
+static int home_list = 1;           /* ... what the highlight moves over */
+static int home_status;             /* ... the right of the status bar */
+static int home_polled, bake_q = -1, bake_pct = -1, bake_done = -1;
+static int pop_t = -100000, pop_on, pop_was;    /* the finished-bake card */
+static char pop_name[24];
 
-#define LIST_X   312
-#define LIST_W   384
-#define LIST_Y   56
-#define ROW_H    64
+#define POP_Y     74
+#define POP_W     164
+#define POP_H     88
+#define POP_LIFE  3400
+
+static float ease3(float t) { t = clampf(t, 0, 1); return 1 - (1 - t) * (1 - t) * (1 - t); }
+
+static void ellipse(int cx, int cy, int rx, int ry, fcol c, int a)
+{
+    int xy[24];                     /* fos_convex takes up to 12 points */
+    for (int i = 0; i < 12; i++)
+    {
+        int t = i * 65536 / 12;
+        xy[2 * i] = cx * 256 + fos_cos(t) * rx / 16;
+        xy[2 * i + 1] = cy * 256 + fos_sin(t) * ry / 16;
+    }
+    fos_convex(cv, xy, 12, c, a);
+}
+
+/* where the loaded film's canister stands and the box it turns in (kept clear of what else moves) */
+struct can_spot { int cx, floor, scale, x0, y0, x1, y1; };
+
+#define T_X 30                      /* the live tiles: six places and three status tiles on a grid */
+#define T_Y 54
+#define T_W 159
+#define T_H 124
+#define T_G 8
+static void tile_rect(int i, int *x, int *y, int *w, int *h)
+{
+    static const signed char at[9][4] = { { 0, 0, 2, 2 }, { 2, 0, 1, 1 }, { 3, 0, 1, 1 }, { 2, 1, 1, 1 }, { 3, 1, 1, 1 },
+                                          { 0, 2, 1, 1 }, { 1, 2, 1, 1 }, { 2, 2, 1, 1 }, { 3, 2, 1, 1 } };
+    *x = T_X + at[i][0] * (T_W + T_G); *y = T_Y + at[i][1] * (T_H + T_G);
+    *w = at[i][2] * T_W + (at[i][2] - 1) * T_G; *h = at[i][3] * T_H + (at[i][3] - 1) * T_G;
+}
+
+static void can_spot_get(struct can_spot *s)
+{
+    if (home_style == HS_TILES)
+    {
+        int x, y, w, h;
+        tile_rect(0, &x, &y, &w, &h);
+        s->cx = x + w - 94; s->floor = y + h - 30; s->scale = 176;
+        s->x1 = x + w;
+    }
+    else if (home_style == HS_XMB)
+    {
+        s->cx = 585; s->floor = 336; s->scale = 215;
+        s->x1 = FOS_W;
+    }
+    else
+    {
+        s->cx = 360; s->floor = 310; s->scale = 230;
+        s->x1 = FOS_W;
+    }
+    int w = fos_can_width(s->scale), h = fos_can_height(s->scale);
+    s->x0 = s->cx - w / 2 - 50;
+    if (s->x1 > s->cx + w / 2 + 56) s->x1 = s->cx + w / 2 + 56;
+    s->y0 = s->floor - h - 4; s->y1 = s->floor + 3;
+}
+
+static int cur_film() { return fos_clamp(fos_port_get(FS_FILM), 0, fos_nfilms - 1); }
+
+/* the biggest of the large fonts that fits the width */
+static const struct fos_font *fit_font(const char *s, int w)
+{
+    if (fos_text_w(&fos_font_xl, s, 0) <= w) return &fos_font_xl;
+    if (fos_text_w(&fos_font_lg, s, 0) <= w) return &fos_font_lg;
+    return &fos_font_mdb;
+}
+
+/* ---- orbit: the canister on a lit disc with its name above, the six places on an arc round it */
+
+static const short orbit_xy[H_COUNT][2] = { { 89, 339 }, { 193, 377 }, { 304, 390 }, { 416, 390 }, { 527, 376 }, { 631, 339 } };
+
+static void orbit_bake()
+{
+    ellipse(360 + 2, 310 + 8, 66, 9, FC(RAMP_GRAY, 0), 150);
+    ellipse(360, 310 + 4, 58, 10, FC(RAMP_GRAY, 14), OPAQUE);
+    ellipse(360, 310, 70, 14, C_ACCENT, 40);
+    ellipse(360, 310, 58, 10, FC(RAMP_GRAY, 52), OPAQUE);
+    ellipse(360, 310 - 2, 50, 7, FC(RAMP_GRAY, 70), 120);
+    int film = cur_film();
+    char name[32];
+    snprintf(name, sizeof(name), "%s", fos_films[film].name);
+    for (char *p = name; *p; p++) if (*p >= 'a' && *p <= 'z') *p -= 32;
+    fos_text_c(cv, &fos_font_xs, 360, 62, fos_films[film].brand, C_ACCENT, OPAQUE, 60);
+    fos_text_c(cv, fit_font(name, 520), 360, 112, name, C_TEXT, OPAQUE, 0);
+}
+
+/* the six places on the arc */
+static void orbit_arc()
+{
+    for (int k = 0; k < H_COUNT; k++)
+    {
+        int x = orbit_xy[k][0], y = orbit_xy[k][1];
+        float d = absf(k - home_hl.x);
+        int w = d < 1 ? (int) ((1 - d) * 256) : 0, r = 20 + 8 * w / 256;
+        if (w) fos_disc(cv, x * 256, y * 256, (r + 9) * 256, C_ACCENT, w / 6);              /* glow */
+        fos_disc(cv, x * 256, y * 256, (r + 3) * 256, FC(RAMP_GRAY, 78), OPAQUE);              /* the metal ring */
+        fos_disc(cv, x * 256, y * 256 + 300, (r + 2) * 256, FC(RAMP_GRAY, 30), OPAQUE);
+        fos_disc(cv, x * 256, y * 256, r * 256, FC(RAMP_GRAY, 14), OPAQUE);                  /* the glass face */
+        if (w) fos_disc(cv, x * 256, y * 256, r * 256, C_ACCENT, w);
+        ellipse(x, y - r * 45 / 100, r * 70 / 100, r * 40 / 100, C_TEXT, 22);                 /* light across its top */
+        ui_icon(home_icons[k], x, y, w > 128 ? C_TEXT : C_TEXT2, OPAQUE);
+        if (k == H_BAKE && bake_q > 0)
+        {
+            /* the bake under way as a ring, how many are waiting on a badge */
+            int R = r + 7;
+            fos_ring(cv, x * 256, y * 256, R * 256, 2 * 256, C_PANEL_HI, OPAQUE);
+            int n = fos_clamp(bake_pct, 0, 100) * 48 / 100;
+            for (int i = 0; i < n; i++)
+            {
+                int a0 = i * 65536 / 48 - 16384, a1 = (i + 1) * 65536 / 48 - 16384;
+                fos_line(cv, x * 256 + fos_cos(a0) * R / 16, y * 256 + fos_sin(a0) * R / 16,
+                         x * 256 + fos_cos(a1) * R / 16, y * 256 + fos_sin(a1) * R / 16, 640, C_ACCENT, OPAQUE);
+            }
+            int bx = x + (r + 4) * 72 / 100, by = y - (r + 4) * 72 / 100;
+            char num[8];
+            snprintf(num, sizeof(num), "%d", bake_q);
+            fos_disc(cv, bx * 256, by * 256, 11 * 256, C_BG, OPAQUE);
+            fos_disc(cv, bx * 256, by * 256, 9 * 256, C_ACCENT, OPAQUE);
+            fos_text_c(cv, &fos_font_xs, bx, by + 5, num, C_TEXT, OPAQUE, 0);
+        }
+    }
+}
+
+static void orbit_label()
+{
+    int w = fos_text_w(&fos_font_mdb, home_titles[home_sel], 60);
+    fos_text_c(cv, &fos_font_mdb, 360, 452, home_titles[home_sel], C_TEXT, OPAQUE, 60);
+    fos_fill(cv, 360 - w / 2 - 52, 446, 36, 1, C_LINE);
+    fos_fill(cv, 360 + w / 2 + 16, 446, 36, 1, C_LINE);
+    fos_text_c(cv, &fos_font_sm, 360, 473, home_subs[home_sel], FC(RAMP_GRAY, 12), OPAQUE, 0);    /* dark on the red, like the hints */
+}
+
+/* ---- live tiles: flat colour tiles that show their own information; the film is the big one */
+
+static void tiles_bake()
+{
+    static const unsigned char ramp[9] = { RAMP_RED, RAMP_BLUE, RAMP_ORANGE, RAMP_GREEN, RAMP_VIOLET, RAMP_GRAY, RAMP_GRAY, RAMP_GRAY, RAMP_GRAY };
+    static const unsigned char top[9] = { 175, 150, 185, 130, 140, 74, 26, 26, 26 }, bot[9] = { 120, 105, 135, 90, 98, 48, 17, 17, 17 };
+    for (int i = 0; i < 9; i++)
+    {
+        int x, y, w, h;
+        tile_rect(i, &x, &y, &w, &h);
+        fos_vgrad(cv, x, y, w, h, ramp[i], LV12(top[i]), LV12(bot[i]));
+    }
+    int x, y, w, h, film = cur_film();
+    tile_rect(0, &x, &y, &w, &h);
+    char b[40];
+    fos_text(cv, &fos_font_xs, x + 16, y + 28, "LOADED", C_TEXT, OPAQUE, 40);
+    fos_text(cv, &fos_font_xs, x + 16, y + 48, fos_films[film].brand, C_TEXT2, OPAQUE, 30);
+    fos_text(cv, fit_font(fos_films[film].name, 150), x + 14, y + 112, fos_films[film].name, C_TEXT, OPAQUE, 0);
+    snprintf(b, sizeof(b), "ISO %d  " T_DOT "  %s", fos_films[film].box_iso, fos_films[film].process);
+    fos_text(cv, &fos_font_xs, x + 16, y + h - 18, b, C_TEXT2, OPAQUE, 16);
+}
+
+static void tiles_dyn()
+{
+    static const char *const names[H_COUNT] = { "Film", "Images", "Develop", "Viewfinder", "Lens", "System" };
+    char b[40];
+    int shots, batt;
+    fos_port_camera_status(&shots, &batt);
+    for (int i = 1; i < 9; i++)
+    {
+        int x, y, w, h;
+        tile_rect(i, &x, &y, &w, &h);
+        if (i <= H_SYSTEM)
+        {
+            if (i == H_BAKE && bake_q > 0)
+            {
+                snprintf(b, sizeof(b), "BAKING %d", bake_q);
+                fos_text(cv, &fos_font_xs, x + 14, y + 26, b, C_TEXT, OPAQUE, 30);
+                snprintf(b, sizeof(b), "%d%%", fos_clamp(bake_pct, 0, 100));
+                fos_text(cv, &fos_font_xl, x + 12, y + 74, b, C_TEXT, OPAQUE, 0);
+                fos_rrect(cv, x + 14, y + h - 40, w - 28, 5, 2, FC(RAMP_GRAY, 20), 160);
+                fos_rrect(cv, x + 14, y + h - 40, fos_clamp(bake_pct, 4, 100) * (w - 28) / 100, 5, 2, C_TEXT, OPAQUE);
+            }
+            else if (i == H_LENS)
+            {
+                char ap[8];
+                fos_format_fstop(ap, sizeof(ap), fos_port_get(FS_FSTOP));
+                snprintf(b, sizeof(b), "f/%s", ap);
+                fos_text(cv, &fos_font_xl, x + 12, y + 70, b, C_TEXT, OPAQUE, 0);
+            }
+            else
+            {
+                ui_icon(home_icons[i], x + w / 2, y + 46, C_TEXT, OPAQUE);
+                if (i == H_BAKE) fos_text(cv, &fos_font_xs, x + 14, y + 26, "READY", C_TEXT, OPAQUE, 30);
+                if (i == H_FINDER) fos_text(cv, &fos_font_xs, x + 14, y + 26, fos_port_get(FS_HUD) ? "HUD ON" : "HUD OFF", C_TEXT, OPAQUE, 30);
+            }
+            fos_text(cv, &fos_font_mdb, x + 14, y + h - 14, names[i], C_TEXT, OPAQUE, 0);
+        }
+        else if (i == 6)
+        {
+            fos_text(cv, &fos_font_xs, x + 14, y + 26, "SHOTS LEFT", C_TEXT3, OPAQUE, 30);
+            if (shots < 0) snprintf(b, sizeof(b), "--");
+            else if (shots >= 1000) snprintf(b, sizeof(b), "%d,%03d", shots / 1000, shots % 1000);
+            else snprintf(b, sizeof(b), "%d", shots);
+            fos_text(cv, &fos_font_lg, x + 14, y + 80, b, C_TEXT, OPAQUE, 0);
+            fos_text(cv, &fos_font_sm, x + 14, y + h - 14, "on the card", C_TEXT3, OPAQUE, 0);
+        }
+        else if (i == 7)
+        {
+            fos_text(cv, &fos_font_xs, x + 14, y + 26, "BATTERY", C_TEXT3, OPAQUE, 30);
+            snprintf(b, sizeof(b), batt < 0 ? "--" : "%d%%", batt);
+            fos_text(cv, &fos_font_lg, x + 14, y + 80, b, C_TEXT, OPAQUE, 0);
+            fos_rrect(cv, x + 14, y + h - 26, w - 28, 8, 4, FC(RAMP_GRAY, 40), OPAQUE);
+            if (batt >= 0) fos_rrect(cv, x + 14, y + h - 26, fos_clamp(batt, 6, 100) * (w - 28) / 100, 8, 4, batt <= 15 ? C_ACCENT : C_TEXT, OPAQUE);
+        }
+        else
+        {
+            fos_text(cv, &fos_font_xs, x + 14, y + 26, "BAKING", C_TEXT3, OPAQUE, 30);
+            if (bake_q > 0)
+            {
+                snprintf(b, sizeof(b), "%d queued", bake_q);
+                fos_text(cv, &fos_font_lg, x + 14, y + 80, b, C_TEXT, OPAQUE, 0);
+                fos_rrect(cv, x + 14, y + h - 26, w - 28, 6, 3, FC(RAMP_GRAY, 40), OPAQUE);
+                fos_rrect(cv, x + 14, y + h - 26, fos_clamp(bake_pct, 6, 100) * (w - 28) / 100, 6, 3, C_ACCENT, OPAQUE);
+            }
+            else fos_text(cv, &fos_font_lg, x + 14, y + 80, "Ready", C_TEXT2, OPAQUE, 0);
+        }
+    }
+    int s = fos_clamp((int) (home_hl.x + 0.5f), 0, H_COUNT - 1), x, y, w, h;
+    tile_rect(s, &x, &y, &w, &h);
+    fos_rrect_line(cv, x - 4, y - 4, w + 8, h + 8, 4, 3, C_TEXT, OPAQUE);
+}
+
+/* ---- PlayStation bar: the places across the top, the chosen one's list below, the canister turning at the right */
+
+#define XM_ROW_Y   106
+#define XM_IX      104
+#define XM_PITCH   96
+#define XM_LIST_Y  214
+#define XM_ROW_H   46
+#define XM_LX      74
+
+static int xmb_count(int c)
+{
+    if (c == H_FILM) return 1 + FOS_NGROUPS;
+    if (c == H_IMAGES) return 2;
+    if (c == H_BAKE) return 1;
+    return xmb_page_count(c - H_FINDER);
+}
+
+/* an item's name and the value shown at its right */
+static void xmb_item_text(int c, int j, char *name, char *val, int n)
+{
+    val[0] = 0;
+    if (c == H_FILM)
+    {
+        if (j == 0) { snprintf(name, n, "Loaded film"); snprintf(val, n, "%s", fos_films[cur_film()].name); }
+        else
+        {
+            int g = fos_group_order[j - 1], count = 0;
+            for (int i = 0; i < fos_nfilms; i++) count += fos_films[i].group == g;
+            snprintf(name, n, "%s", fos_group_names[g]);
+            snprintf(val, n, "%d films", count);
+        }
+    }
+    else if (c == H_IMAGES) snprintf(name, n, "%s", j ? "Browse prints" : "Latest print");
+    else if (c == H_BAKE) { snprintf(name, n, "Bake queue"); snprintf(val, n, "%s", bake_q > 0 ? "Baking" : "Ready"); }
+    else { snprintf(name, n, "%s", xmb_page_label(c - H_FINDER, j)); xmb_page_value(c - H_FINDER, j, val, n); }
+}
+
+static void xmb_bake()
+{
+    int film = cur_film();
+    ellipse(585 + 3, 340, 66, 9, FC(RAMP_GRAY, 0), 150);
+    fos_text_c(cv, &fos_font_xs, 585, 372, fos_films[film].brand, C_TEXT, OPAQUE, 50);
+    fos_text_c(cv, fit_font(fos_films[film].name, 200), 585, 410, fos_films[film].name, C_TEXT, OPAQUE, 0);
+    char b[40];
+    snprintf(b, sizeof(b), "ISO %d  " T_DOT "  %s", fos_films[film].box_iso, fos_films[film].process);
+    fos_text_c(cv, &fos_font_xs, 585, 432, b, C_TEXT2, OPAQUE, 16);
+}
+
+static void xmb_dyn()
+{
+    char name[40], val[40];
+    for (int k = 0; k < H_COUNT; k++)
+    {
+        float dk = k - home_hl.x;
+        float w = 1 - absf(dk);
+        int x = XM_IX + (int) (dk * XM_PITCH) + (int) (22 * clampf(dk, -1, 1));
+        int a = (int) (clampf((x - 26) / 70.f, 0, 1) * 256), wa = w > 0 ? (int) (w * 256) : 0;
+        if (a <= 8) continue;
+        if (wa) fos_disc(cv, x * 256, XM_ROW_Y * 256, 27 * 256, C_ACCENT, wa * a / 256);
+        ui_icon(home_icons[k], x, XM_ROW_Y, wa > 128 ? C_TEXT : C_TEXT2, a);
+        if (wa > 100) fos_text_c(cv, &fos_font_xs, x, XM_ROW_Y + 48, home_titles[k], C_TEXT, wa * a / 256, 40);
+    }
+    struct fos_canvas save = *cv;
+    fos_clip(cv, 0, 172, 450, FOS_H - 8);
+    int n = xmb_count(home_sel);
+    for (int j = 0; j < n; j++)
+    {
+        float dj = j - xmb_y.x, s = 1 - absf(dj);
+        int y = XM_LIST_Y + (int) (dj * XM_ROW_H) + (dj > 0 ? (int) (10 * clampf(dj, 0, 1)) : 0);
+        if (y < 176 || y > FOS_H - 12) continue;
+        /* the chosen row in full, the others a little back, and the last rows fading out at the bottom */
+        int a = s > 0.5f ? 256 : 200;
+        if (y > FOS_H - 60) a = a * (FOS_H - 12 - y) / 48;
+        if (a <= 8) continue;
+        xmb_item_text(home_sel, j, name, val, sizeof(name));
+        int sel = s > 0.5f;
+        if (sel) fos_rrect(cv, XM_LX - 18, y - 15, 3, 22, 1, C_ACCENT, OPAQUE);
+        fos_text(cv, sel ? &fos_font_mdb : &fos_font_md, XM_LX, y, name, C_TEXT, a, 0);
+        if (val[0]) fos_text_r(cv, &fos_font_sm, 430, y, val, sel ? C_TEXT : C_TEXT2, a, 0);
+    }
+    *cv = save;
+}
+
+/* ---- every style */
+
+static void pick_bar()
+{
+    /* in place of the status bar: where you are in the styles, and the keys */
+    fos_text(cv, &fos_font_xs, 26, 24, "HOME STYLE", C_ACCENT, OPAQUE, 40);
+    char b[16];
+    snprintf(b, sizeof(b), "%d / %d", home_style + 1, HS_COUNT);
+    fos_text(cv, &fos_font_xs, 26 + fos_text_w(&fos_font_xs, "HOME STYLE", 40) + 14, 24, b, C_TEXT3, OPAQUE, 30);
+    int w = fos_text_w(&fos_font_mdb, home_style_names[home_style], 0);
+    fos_tri(cv, 360 - w / 2 - 22, 18, 9, 2, home_style > 0 ? C_TEXT : C_TEXT3, OPAQUE);
+    fos_text_c(cv, &fos_font_mdb, 360, 25, home_style_names[home_style], C_TEXT, OPAQUE, 0);
+    fos_tri(cv, 360 + w / 2 + 22, 18, 9, 0, home_style < HS_COUNT - 1 ? C_TEXT : C_TEXT3, OPAQUE);
+    int x = 500;
+    x += ui_keycap(x, 24, "SET") + 6;
+    x += fos_text(cv, &fos_font_xs, x, 24, "Use", C_TEXT2, OPAQUE, 16) + 14;
+    x += ui_keycap(x, 24, "MENU") + 6;
+    fos_text(cv, &fos_font_xs, x, 24, "Back", C_TEXT2, OPAQUE, 16);
+}
 
 static void home_bake()
 {
-    ui_bg_theme_rows(0, FOS_H);
+    ui_bg_theme_rows(0, FOS_H);         /* the same red gradient as the other screens */
     ui_to_bg(1);
-    ui_status_bar("HOME");
-    struct hint h[] = { { "^v", "Select" }, { "SET", "Open" }, { "PLAY", "Images" }, { "MENU", "Back to camera" } };
-    ui_hints_dark = 1;ui_hints(h, 4);ui_hints_dark = 0;      /* black labels over the coloured gradient */
-    film_card();
+    if (home_style == HS_TILES) tiles_bake();
+    else if (home_style == HS_XMB) xmb_bake();
+    else orbit_bake();
+    if (home_pick)
+    {
+        ui_bg_theme_rows(0, STATUS_H);
+        pick_bar();
+    }
+    else
+    {
+        ui_status_live = 1;
+        ui_status_bar("");
+        ui_status_live = 0;
+    }
     ui_to_bg(0);
+}
+
+/* a style chosen or changed: everything drawn again from the start */
+static void home_restyle()
+{
+    home_hl.x = home_sel; home_hl.v = 0;
+    xmb_y.x = xmb_item; xmb_y.v = 0;
+    home_full = 1;
+    home_bake();
 }
 
 void home_enter(int arg)
 {
     fos_port_roll(&ui_roll);
-    if (arg >= 0 && arg < H_COUNT) home_sel = arg;
-    home_hl.x = home_sel; home_hl.v = 0;
-    home_t = home_spun = 0;
-    home_full = 1;
-    ui_can(fos_clamp(fos_port_get(FS_FILM),0,fos_nfilms-1));
-    home_bake();
+    int s = fos_port_get(FS_HOMESTYLE);
+    home_pick = arg >= 100 || s < 0;        /* never chosen: show them first */
+    home_pick_sys = arg >= 100;
+    home_style = s < 0 ? HS_ORBIT : fos_clamp(s, 0, HS_COUNT - 1);
+    home_sel = arg >= 0 && arg < H_COUNT && !home_pick ? arg : 0;
+    xmb_item = 0;
+    home_t = home_spun = home_polled = 0;
+    bake_q = bake_pct = bake_done = -1;
+    pop_t = -100000; pop_on = pop_was = 0;
+    ui_can(cur_film());
+    home_restyle();
 }
 
 static void home_open(int i)
 {
-    if(i>=H_FINDER){ui_go(SCR_PAGE,i-H_FINDER,GO_PUSH);return;}      /* pages 0 Viewfinder, 1 Lens, 2 System */
-    ui_go(i==H_FILM?SCR_SHELF:i==H_IMAGES?SCR_PRINTS:SCR_BAKE_STATUS,1,GO_PUSH);
+    if (i >= H_FINDER) { ui_go(SCR_PAGE, i - H_FINDER, GO_PUSH); return; }   /* pages 0 Viewfinder, 1 Lens, 2 System */
+    ui_go(i == H_FILM ? SCR_SHELF : i == H_IMAGES ? SCR_PRINTS : SCR_BAKE_STATUS, 1, GO_PUSH);
+}
+
+static void xmb_open()
+{
+    if (home_sel >= H_FINDER) { ui_go(SCR_PAGE, (home_sel - H_FINDER) | xmb_item << 4, GO_PUSH); return; }
+    if (home_sel == H_IMAGES && xmb_item == 0) { ui_go(SCR_PRINTS, 0, GO_FADE); return; }
+    home_open(home_sel);
+}
+
+static void pick_key(int k)
+{
+    switch (k)
+    {
+        case FK_LEFT: case FK_UP: case FK_WHEEL_L:
+            if (home_style > 0) { home_style--; home_restyle(); }
+            break;
+        case FK_RIGHT: case FK_DOWN: case FK_WHEEL_R:
+            if (home_style < HS_COUNT - 1) { home_style++; home_restyle(); }
+            break;
+        case FK_SET:
+            fos_port_set(FS_HOMESTYLE, home_style);
+            home_pick = 0;
+            home_restyle();
+            ui_toast(home_style_names[home_style]);
+            break;
+        case FK_MENU: case FK_HOME:
+            if (home_pick_sys) ui_go(SCR_PAGE, 2 | SYS_HOME_ROW << 4, GO_POP);      /* page 2 is System */
+            else
+            {
+                fos_port_set(FS_HOMESTYLE, HS_ORBIT);      /* asked once */
+                home_pick = 0; home_style = HS_ORBIT;
+                home_restyle();
+            }
+            break;
+    }
 }
 
 void home_key(int k)
 {
-    switch (k)
+    if (home_pick) { pick_key(k); return; }
+    int prev = home_sel;
+    if (home_style == HS_XMB)
     {
-        case FK_UP: case FK_WHEEL_L:
-            home_sel = (home_sel + H_COUNT - 1) % H_COUNT;
-            break;
-        case FK_DOWN: case FK_WHEEL_R:
-            home_sel = (home_sel + 1) % H_COUNT;
-            break;
-        case FK_SET: case FK_RIGHT:
-            home_open(home_sel);
-            break;
-        case FK_MENU: case FK_HOME:
-            ui_leave();
-            break;
-        case FK_PLAY:
-            ui_go(SCR_PRINTS, 0, GO_FADE);
-            break;
+        switch (k)
+        {
+            case FK_LEFT: case FK_WHEEL_L: if (home_sel > 0) home_sel--; break;
+            case FK_RIGHT: case FK_WHEEL_R: if (home_sel < H_COUNT - 1) home_sel++; break;
+            case FK_UP: if (xmb_item > 0) xmb_item--; break;
+            case FK_DOWN: if (xmb_item < xmb_count(home_sel) - 1) xmb_item++; break;
+            case FK_SET: xmb_open(); break;
+            case FK_MENU: case FK_HOME: ui_leave(); break;
+            case FK_PLAY: ui_go(SCR_PRINTS, 0, GO_FADE); break;
+        }
+        if (home_sel != prev) { xmb_item = 0; xmb_y.x = 0; xmb_y.v = 0; }
+    }
+    else
+    {
+        switch (k)
+        {
+            case FK_LEFT: case FK_UP: case FK_WHEEL_L: if (home_sel > 0) home_sel--; break;
+            case FK_RIGHT: case FK_DOWN: case FK_WHEEL_R: if (home_sel < H_COUNT - 1) home_sel++; break;
+            case FK_SET: home_open(home_sel); break;
+            case FK_MENU: case FK_HOME: ui_leave(); break;
+            case FK_PLAY: ui_go(SCR_PRINTS, 0, GO_FADE); break;
+        }
     }
     home_list = 1;
-    ui_damage(LIST_Y, LIST_Y + H_COUNT * ROW_H);
 }
 
 int home_update(int dt)
 {
     int moving = 0;
     home_t += dt;
-    if (spring_step(&home_hl, home_sel, dt, 3.4f, 0.82f))
+    if (spring_step(&home_hl, home_sel, dt, 3.4f, 0.82f)) { home_list = 1; moving = 1; }
+    if (spring_step(&xmb_y, xmb_item, dt, 3.4f, 0.85f)) { home_list = 1; moving = 1; }
+    /* the canister keeps turning, a dozen frames a second of only its own box */
+    if (home_t - home_spun >= 80) { home_spun = home_t; home_spin = 1; moving = 1; }
+    /* the bake: polled a few times a second, redrawn only when it changes */
+    if (home_t - home_polled >= 300)
     {
-        home_list = 1;
-        ui_damage(LIST_Y, LIST_Y + H_COUNT * ROW_H);
-        moving = 1;
+        struct fos_bake_info bi;
+        home_polled = home_t;
+        fos_port_bake_info(&bi);
+        if (bi.current[0]) snprintf(pop_name, sizeof(pop_name), "%s", bi.current);
+        if (bake_done >= 0 && bi.completed > bake_done && !home_pick) pop_t = home_t;
+        if (bi.queued != bake_q || bi.percent != bake_pct || bi.completed != bake_done)
+        {
+            bake_q = bi.queued; bake_pct = bi.percent; bake_done = bi.completed;
+            home_status = 1; home_list = 1; moving = 1;
+        }
     }
-    /* the canister keeps turning, slowly enough that a dozen frames a
-     * second of only its corner of the screen look smooth */
-    if (home_t - home_spun >= 80)
-    {
-        int x0, y0, x1, y1;
-        card_canister_box(&x0, &y0, &x1, &y1);
-        home_spun = home_t;
-        home_spin = 1;
-        ui_damage(y0, y1);
-        moving = 1;
-    }
+    if (home_t - pop_t < POP_LIFE + 40 || pop_on) moving = 1;
     return moving;
 }
 
-static void home_row(int i, int y, int selected)
+/* a finished bake: a card slides in from the left edge under the wordmark, stays, and slides back */
+static void home_pop()
 {
-    static const char *titles[H_COUNT]={"Film","Images","Develop","Viewfinder","Lens","System"};
-    static const int icons[H_COUNT]={ICON_FILM,ICON_PRINTS,ICON_ROLL,ICON_FINDER,ICON_LENS,ICON_SYSTEM};
-    static const char *subs[H_COUNT]={"Select a film look","Browse your baked JPEGs","Bake progress and image queue","SLR meter and LEDs in LiveView","Aperture for manual lenses","Screen colour, start up, Canon menu"};
-    const char *sub=subs[i];
-    int x = LIST_X + 20;
-    fcol ic = selected ? C_ACCENT : C_TEXT3;
-    ui_icon(icons[i], x + 14, y + ROW_H / 2, ic, OPAQUE);
-    fos_text(cv, &fos_font_mdb, x + 46, y + 28, titles[i], selected ? C_TEXT : C_TEXT2, OPAQUE, 0);
-    fos_text(cv, &fos_font_sm, x + 46, y + 49, sub, C_TEXT3, OPAQUE, 0);
-    fos_tri(cv, LIST_X + LIST_W - 22, y + ROW_H / 2, 8, 0, selected ? C_TEXT2 : FC(RAMP_GRAY, 60), OPAQUE);
+    int age = home_t - pop_t;
+    pop_on = age >= 0 && age < POP_LIFE;
+    if (!pop_on) return;
+    float k = age < 380 ? ease3(age / 380.f) : age > POP_LIFE - 420 ? ease3((POP_LIFE - age) / 420.f) : 1;
+    int x = -POP_W - 8 + (int) ((POP_W + 8 + 24) * k);
+    fos_rrect(cv, x, POP_Y, POP_W, POP_H, 12, C_PANEL, OPAQUE);
+    fos_rrect_line(cv, x, POP_Y, POP_W, POP_H, 12, 1, C_LINE, OPAQUE);
+    fos_rrect(cv, x, POP_Y + 14, 3, POP_H - 28, 1, C_ACCENT, OPAQUE);
+    fos_disc(cv, (x + 20) * 256, (POP_Y + 22) * 256, 4 * 256, C_ACCENT, OPAQUE);
+    fos_text(cv, &fos_font_xs, x + 30, POP_Y + 27, "BAKED", C_ACCENT, OPAQUE, 50);
+    fos_text(cv, &fos_font_mdb, x + 16, POP_Y + 54, fos_films[cur_film()].name, C_TEXT, OPAQUE, 0);
+    fos_text(cv, &fos_font_xs, x + 16, POP_Y + 75, pop_name, C_TEXT3, OPAQUE, 10);
+}
+
+static void home_canister()
+{
+    struct can_spot s;
+    can_spot_get(&s);
+    struct fos_can *c = ui_can(cur_film());
+    struct fos_can_pose p = { s.cx * 256, s.floor, s.scale, 0, 256, 256, 0, 0 };
+    p.rot = (int) ((int64_t) home_t * 65536 / 12000);       /* a turn every 12 s */
+    fos_can_draw(cv, c, &p);
+}
+
+/* one part of the screen, back to its background and drawn again */
+static void redo(int x0, int y0, int x1, int y1, void (*draw)(void))
+{
+    struct fos_canvas save = *cv;
+    ui_bg_restore(x0, y0, x1 - x0, y1 - y0);
+    fos_clip(cv, x0, y0, x1, y1);
+    draw();
+    *cv = save;
+    ui_damage(y0, y1);
+}
+
+static void arc_and_label()
+{
+    orbit_arc();
+    orbit_label();
+}
+
+static void tiles_all()
+{
+    tiles_dyn();
+    home_canister();
+}
+
+/* what the highlight moves over, for the style */
+static void home_dynamic_redo(const struct can_spot *s)
+{
+    if (home_style == HS_TILES) redo(T_X - 6, T_Y - 6, T_X + 4 * T_W + 3 * T_G + 6, FOS_H, tiles_all);
+    else if (home_style == HS_XMB) redo(0, 60, 470, FOS_H, xmb_dyn);
+    else
+    {
+        /* the arc: below the canister across the width, and the two ends that rise beside it */
+        redo(0, 344, FOS_W, FOS_H, arc_and_label);
+        redo(0, 300, s->x0, 344, orbit_arc);
+        redo(s->x1, 300, FOS_W, 344, orbit_arc);
+    }
 }
 
 void home_draw()
 {
-    int x0, y0, x1, y1;
-    card_canister_box(&x0, &y0, &x1, &y1);
+    struct can_spot s;
+    can_spot_get(&s);
+    int right = !home_pick && home_style != HS_TILES;      /* baking, shots left, battery */
     if (ui_clobbered) home_full = 1;
     if (!home_full)
     {
-        /* the card and the list sit side by side: each is redrawn alone */
-        struct fos_canvas save = *cv;
-        if (home_spin)
-        {
-            home_spin = 0;
-            ui_bg_restore(x0, y0, x1 - x0, y1 - y0);
-            fos_clip(cv, x0, y0, x1, y1);
-            card_canister(home_t);
-            *cv = save;
-            ui_damage(y0, y1);
-        }
-        if (home_list)
-        {
-            int ly1 = LIST_Y + H_COUNT * ROW_H;
-            ui_bg_restore(LIST_X, LIST_Y, LIST_W, ly1 - LIST_Y);
-            fos_clip(cv, LIST_X, LIST_Y, LIST_X + LIST_W, ly1);
-            row_highlight(LIST_X, LIST_W, LIST_Y + home_hl.x * ROW_H, ROW_H);
-            for (int i = 0; i < H_COUNT; i++)
-                home_row(i, LIST_Y + i * ROW_H, i == home_sel);
-            *cv = save;
-            ui_damage(LIST_Y, ly1);
-            home_list = 0;
-        }
+        if (home_spin) { home_spin = 0; redo(s.x0, s.y0, s.x1, s.y1, home_canister); }
+        if (home_list || (pop_was && !pop_on)) { home_list = 0; home_dynamic_redo(&s); }
+        if (home_status && right) { home_status = 0; redo(456, 0, FOS_W, 40, ui_status_right); }
+        if (pop_on || home_t - pop_t < POP_LIFE) redo(0, POP_Y - 4, POP_W + 40, POP_Y + POP_H + 4, home_pop);
+        pop_was = pop_on;
         return;
     }
-    home_full = 0;
-    home_list = 0;
-    home_spin = 0;
+    home_full = home_list = home_spin = home_status = 0;
     ui_clobbered = 0;
     ui_damage_all();
     ui_bg_restore(0, 0, FOS_W, FOS_H);
-    card_canister(home_t);
-    row_highlight(LIST_X, LIST_W, LIST_Y + home_hl.x * ROW_H, ROW_H);
-    for (int i = 0; i < H_COUNT; i++)
-        home_row(i, LIST_Y + i * ROW_H, i == home_sel);
+    if (home_style == HS_TILES) tiles_dyn();
+    else if (home_style == HS_XMB) xmb_dyn();
+    else { arc_and_label(); orbit_arc(); }
+    home_canister();
+    if (right) ui_status_right();
+    home_pop();
+    pop_was = pop_on;
 }
 
 /* ---------------------------------------------------------------- settings pages */
@@ -270,6 +687,7 @@ static const struct item system_items[] =
     { "Grain", IT_CHOICE, FS_GRAIN, effect_choices, 4, "Film grain baked into new pictures (mid tones most). The review does not show it." },
     { "Halation", IT_CHOICE, FS_HALATION, effect_choices, 4, "A warm glow around bright areas, baked into new pictures. Slower bakes." },
     { "Theme", IT_CHOICE, FS_THEME, theme_choices, 3, "The colour of the Home and Film menus and their accents." },
+    { "Home style", IT_ACTION, ACT_HOME_STYLE, 0, 0, "See the Home styles live and choose one: orbit, live tiles or a PlayStation-style bar." },
     { "PLAY shows prints only", IT_TOGGLE, FS_PLAYLOCK, 0, 0, "Canon's playback would show frames the darkroom hasn't developed." },
     { "Re-apply film settings", IT_ACTION, FA_REAPPLY, 0, 0, "After changing picture style, white balance or ISO by hand." },
     { "Canon menu", IT_ACTION, FA_CANON_MENU, 0, 0, "Leave and open the camera's own menu (format card, RAW...)." },
@@ -294,9 +712,21 @@ static const struct { const char *title; const char *sub; const struct item *ite
 {
     { "Viewfinder", "What you see in LiveView while you shoot", finder_items, 5 },
     { "Lens", "Aperture for manual lenses", lens_items, 4 },
-    { "System", "Grain, halation, screen colour, theme, start up", system_items, 14 },
+    { "System", "Grain, halation, screen colour, theme, start up", system_items, (int) (sizeof(system_items) / sizeof(system_items[0])) },
     { "Screen colour", "Live: the whole film OS changes as you go", screen_items, 5 },
 };
+
+/* the rows of these pages, for the PlayStation-style Home */
+static int xmb_page_count(int p) { return pages[p].n; }
+static const char *xmb_page_label(int p, int i) { return pages[p].items[i].label; }
+static void xmb_page_value(int p, int i, char *b, int n)
+{
+    const struct item *it = &pages[p].items[i];
+    b[0] = 0;
+    if (it->kind == IT_TOGGLE) snprintf(b, n, "%s", fos_port_get(it->setting) ? "On" : "Off");
+    else if (it->kind == IT_CHOICE) snprintf(b, n, "%s", it->choices[fos_clamp(fos_port_get(it->setting), 0, it->n - 1)]);
+    else if (it->setting == ACT_HOME_STYLE) snprintf(b, n, "%s", home_style_names[fos_clamp(fos_port_get(FS_HOMESTYLE), 0, HS_COUNT - 1)]);
+}
 
 static int page, page_sel, page_top;
 static struct spring page_hl, page_scroll, knob[8];
@@ -447,6 +877,7 @@ void page_key(int k)
                 fos_port_set(it->setting, (fos_port_get(it->setting) + 1) % it->n);
             else if (it->kind == IT_FSTOP) change(it, 1);
             else if (it->kind == IT_PAGE) ui_go(SCR_PAGE, it->setting, GO_PUSH);
+            else if (it->kind == IT_ACTION && it->setting == ACT_HOME_STYLE) ui_go(SCR_HOME, 100, GO_PUSH);
             else if (it->kind == IT_ACTION && it->setting == ACT_SCR_RESET)
             {
                 fos_port_set(FS_SCR_STD, 0);

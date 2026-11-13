@@ -21,3 +21,6 @@
 #define FEATURE_GPS_TWEAKS
 
 #define FEATURE_AUDIO_REMOTE_SHOT
+
+/* film camera mode (src/filmroll.c) */
+#define FEATURE_FILMROLL
