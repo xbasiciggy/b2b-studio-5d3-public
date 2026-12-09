@@ -187,7 +187,7 @@ copy your photos (`DCIM`, `PIXELJPG`) off, reinstall Magic Lantern, then copy th
 
 ## What is new
 
-- **Test builds round 4 (6D test 6, 5D Mark II test 4, the others test 4):** a choice of three Home styles (Orbit, Live tiles, a PlayStation-style bar), shown the first time Home opens and in System > Home style; films on shop shelves, one shelf per kind of film; and the clock, the bake in progress, shots left and the battery at the top of every screen. Not yet run on a camera. The EOS M build leaves out Magic Lantern's video and shooting tools to fit its boot limit.
+- **Test builds round 5 (6D test 7, 5D Mark II test 5, the others test 5):** a choice of two Home styles (Orbit and a PlayStation-style bar), shown the first time Home opens and in System > Home style; the film shelf is back to the beta 8 carousel; and the clock, the bake in progress, shots left and the battery at the top of every screen. Live tiles and the shop shelves from round 4 are gone. Not yet run on a camera. The EOS M build leaves out Magic Lantern's video and shooting tools to fit its boot limit.
 - **5D Mark II test build 1:** the first build for this camera, not yet run on one. The 6D that would not start had its folder copied as `ML 2`; a tester's 6D has now passed all six checks.
 - **Beta 8 and test builds round 3:** the **FUJI X** shelf is now really its own shelf after Presets (Astia, Classic Chrome, Classic Neg., Provia, Reala Ace). Beta 7 and round 2 had those five looks but showed them inside Presets, so their notes were wrong. The fonts and film catalogue also load when memory is tight (EOS M).
 - **Earlier: beta 7 and test builds round 2:** the five Fuji X looks, inside Presets.

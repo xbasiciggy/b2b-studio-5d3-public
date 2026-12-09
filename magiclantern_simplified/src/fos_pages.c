@@ -27,17 +27,17 @@ static void row_highlight(int x, int w, float y, int h)
 }
 
 /* ---------------------------------------------------------------- home */
-/* Home comes in three styles, chosen in System > Home style (and the first time Home opens): the orbit, live tiles, and a
- * PlayStation-style bar. The picker shows each one live before one is kept. All three show the loaded film's canister turning,
+/* Home comes in two styles, chosen in System > Home style (and the first time Home opens): the orbit and a
+ * PlayStation-style bar. The picker shows each one live before one is kept. Both show the loaded film's canister turning,
  * the six places, the bake under way and, for a few seconds after a bake ends, a card with the finished picture's name.
  * Only the parts that move are redrawn. */
 
 enum { H_FILM, H_IMAGES, H_BAKE, H_FINDER, H_LENS, H_SYSTEM, H_COUNT };   /* the last three open the Viewfinder, Lens and System settings pages */
-enum { HS_ORBIT, HS_TILES, HS_XMB, HS_COUNT };
+enum { HS_ORBIT, HS_XMB, HS_COUNT };
 #define ACT_HOME_STYLE   101            /* System > Home style: opens the picker (handled with the pages) */
 #define SYS_HOME_ROW     7              /* where Home style sits in System */
 
-static const char *const home_style_names[HS_COUNT] = { "Orbit", "Live tiles", "PlayStation bar" };
+static const char *const home_style_names[HS_COUNT] = { "Orbit", "PlayStation bar" };
 static const char *const home_titles[H_COUNT] = { "FILM", "IMAGES", "DEVELOP", "VIEWFINDER", "LENS", "SYSTEM" };
 static const char *const home_subs[H_COUNT] = { "Choose a film for this roll", "Your baked JPEGs", "Bakes in progress and the queue",
                                                 "Meter and LEDs in LiveView", "Aperture for manual lenses", "Colours, start up, Canon menu" };
@@ -86,29 +86,9 @@ static void ellipse(int cx, int cy, int rx, int ry, fcol c, int a)
 /* where the loaded film's canister stands and the box it turns in (kept clear of what else moves) */
 struct can_spot { int cx, floor, scale, x0, y0, x1, y1; };
 
-#define T_X 30                      /* the live tiles: six places and three status tiles on a grid */
-#define T_Y 54
-#define T_W 159
-#define T_H 124
-#define T_G 8
-static void tile_rect(int i, int *x, int *y, int *w, int *h)
-{
-    static const signed char at[9][4] = { { 0, 0, 2, 2 }, { 2, 0, 1, 1 }, { 3, 0, 1, 1 }, { 2, 1, 1, 1 }, { 3, 1, 1, 1 },
-                                          { 0, 2, 1, 1 }, { 1, 2, 1, 1 }, { 2, 2, 1, 1 }, { 3, 2, 1, 1 } };
-    *x = T_X + at[i][0] * (T_W + T_G); *y = T_Y + at[i][1] * (T_H + T_G);
-    *w = at[i][2] * T_W + (at[i][2] - 1) * T_G; *h = at[i][3] * T_H + (at[i][3] - 1) * T_G;
-}
-
 static void can_spot_get(struct can_spot *s)
 {
-    if (home_style == HS_TILES)
-    {
-        int x, y, w, h;
-        tile_rect(0, &x, &y, &w, &h);
-        s->cx = x + w - 94; s->floor = y + h - 30; s->scale = 176;
-        s->x1 = x + w;
-    }
-    else if (home_style == HS_XMB)
+    if (home_style == HS_XMB)
     {
         s->cx = 585; s->floor = 336; s->scale = 215;
         s->x1 = FOS_W;
@@ -197,99 +177,6 @@ static void orbit_label()
     fos_fill(cv, 360 - w / 2 - 52, 446, 36, 1, C_LINE);
     fos_fill(cv, 360 + w / 2 + 16, 446, 36, 1, C_LINE);
     fos_text_c(cv, &fos_font_sm, 360, 473, home_subs[home_sel], FC(RAMP_GRAY, 12), OPAQUE, 0);    /* dark on the red, like the hints */
-}
-
-/* ---- live tiles: flat colour tiles that show their own information; the film is the big one */
-
-static void tiles_bake()
-{
-    static const unsigned char ramp[9] = { RAMP_RED, RAMP_BLUE, RAMP_ORANGE, RAMP_GREEN, RAMP_VIOLET, RAMP_GRAY, RAMP_GRAY, RAMP_GRAY, RAMP_GRAY };
-    static const unsigned char top[9] = { 175, 150, 185, 130, 140, 74, 26, 26, 26 }, bot[9] = { 120, 105, 135, 90, 98, 48, 17, 17, 17 };
-    for (int i = 0; i < 9; i++)
-    {
-        int x, y, w, h;
-        tile_rect(i, &x, &y, &w, &h);
-        fos_vgrad(cv, x, y, w, h, ramp[i], LV12(top[i]), LV12(bot[i]));
-    }
-    int x, y, w, h, film = cur_film();
-    tile_rect(0, &x, &y, &w, &h);
-    char b[40];
-    fos_text(cv, &fos_font_xs, x + 16, y + 28, "LOADED", C_TEXT, OPAQUE, 40);
-    fos_text(cv, &fos_font_xs, x + 16, y + 48, fos_films[film].brand, C_TEXT2, OPAQUE, 30);
-    fos_text(cv, fit_font(fos_films[film].name, 150), x + 14, y + 112, fos_films[film].name, C_TEXT, OPAQUE, 0);
-    snprintf(b, sizeof(b), "ISO %d  " T_DOT "  %s", fos_films[film].box_iso, fos_films[film].process);
-    fos_text(cv, &fos_font_xs, x + 16, y + h - 18, b, C_TEXT2, OPAQUE, 16);
-}
-
-static void tiles_dyn()
-{
-    static const char *const names[H_COUNT] = { "Film", "Images", "Develop", "Viewfinder", "Lens", "System" };
-    char b[40];
-    int shots, batt;
-    fos_port_camera_status(&shots, &batt);
-    for (int i = 1; i < 9; i++)
-    {
-        int x, y, w, h;
-        tile_rect(i, &x, &y, &w, &h);
-        if (i <= H_SYSTEM)
-        {
-            if (i == H_BAKE && bake_q > 0)
-            {
-                snprintf(b, sizeof(b), "BAKING %d", bake_q);
-                fos_text(cv, &fos_font_xs, x + 14, y + 26, b, C_TEXT, OPAQUE, 30);
-                snprintf(b, sizeof(b), "%d%%", fos_clamp(bake_pct, 0, 100));
-                fos_text(cv, &fos_font_xl, x + 12, y + 74, b, C_TEXT, OPAQUE, 0);
-                fos_rrect(cv, x + 14, y + h - 40, w - 28, 5, 2, FC(RAMP_GRAY, 20), 160);
-                fos_rrect(cv, x + 14, y + h - 40, fos_clamp(bake_pct, 4, 100) * (w - 28) / 100, 5, 2, C_TEXT, OPAQUE);
-            }
-            else if (i == H_LENS)
-            {
-                char ap[8];
-                fos_format_fstop(ap, sizeof(ap), fos_port_get(FS_FSTOP));
-                snprintf(b, sizeof(b), "f/%s", ap);
-                fos_text(cv, &fos_font_xl, x + 12, y + 70, b, C_TEXT, OPAQUE, 0);
-            }
-            else
-            {
-                ui_icon(home_icons[i], x + w / 2, y + 46, C_TEXT, OPAQUE);
-                if (i == H_BAKE) fos_text(cv, &fos_font_xs, x + 14, y + 26, "READY", C_TEXT, OPAQUE, 30);
-                if (i == H_FINDER) fos_text(cv, &fos_font_xs, x + 14, y + 26, fos_port_get(FS_HUD) ? "HUD ON" : "HUD OFF", C_TEXT, OPAQUE, 30);
-            }
-            fos_text(cv, &fos_font_mdb, x + 14, y + h - 14, names[i], C_TEXT, OPAQUE, 0);
-        }
-        else if (i == 6)
-        {
-            fos_text(cv, &fos_font_xs, x + 14, y + 26, "SHOTS LEFT", C_TEXT3, OPAQUE, 30);
-            if (shots < 0) snprintf(b, sizeof(b), "--");
-            else if (shots >= 1000) snprintf(b, sizeof(b), "%d,%03d", shots / 1000, shots % 1000);
-            else snprintf(b, sizeof(b), "%d", shots);
-            fos_text(cv, &fos_font_lg, x + 14, y + 80, b, C_TEXT, OPAQUE, 0);
-            fos_text(cv, &fos_font_sm, x + 14, y + h - 14, "on the card", C_TEXT3, OPAQUE, 0);
-        }
-        else if (i == 7)
-        {
-            fos_text(cv, &fos_font_xs, x + 14, y + 26, "BATTERY", C_TEXT3, OPAQUE, 30);
-            snprintf(b, sizeof(b), batt < 0 ? "--" : "%d%%", batt);
-            fos_text(cv, &fos_font_lg, x + 14, y + 80, b, C_TEXT, OPAQUE, 0);
-            fos_rrect(cv, x + 14, y + h - 26, w - 28, 8, 4, FC(RAMP_GRAY, 40), OPAQUE);
-            if (batt >= 0) fos_rrect(cv, x + 14, y + h - 26, fos_clamp(batt, 6, 100) * (w - 28) / 100, 8, 4, batt <= 15 ? C_ACCENT : C_TEXT, OPAQUE);
-        }
-        else
-        {
-            fos_text(cv, &fos_font_xs, x + 14, y + 26, "BAKING", C_TEXT3, OPAQUE, 30);
-            if (bake_q > 0)
-            {
-                snprintf(b, sizeof(b), "%d queued", bake_q);
-                fos_text(cv, &fos_font_lg, x + 14, y + 80, b, C_TEXT, OPAQUE, 0);
-                fos_rrect(cv, x + 14, y + h - 26, w - 28, 6, 3, FC(RAMP_GRAY, 40), OPAQUE);
-                fos_rrect(cv, x + 14, y + h - 26, fos_clamp(bake_pct, 6, 100) * (w - 28) / 100, 6, 3, C_ACCENT, OPAQUE);
-            }
-            else fos_text(cv, &fos_font_lg, x + 14, y + 80, "Ready", C_TEXT2, OPAQUE, 0);
-        }
-    }
-    int s = fos_clamp((int) (home_hl.x + 0.5f), 0, H_COUNT - 1), x, y, w, h;
-    tile_rect(s, &x, &y, &w, &h);
-    fos_rrect_line(cv, x - 4, y - 4, w + 8, h + 8, 4, 3, C_TEXT, OPAQUE);
 }
 
 /* ---- PlayStation bar: the places across the top, the chosen one's list below, the canister turning at the right */
@@ -399,8 +286,7 @@ static void home_bake()
 {
     ui_bg_theme_rows(0, FOS_H);         /* the same red gradient as the other screens */
     ui_to_bg(1);
-    if (home_style == HS_TILES) tiles_bake();
-    else if (home_style == HS_XMB) xmb_bake();
+    if (home_style == HS_XMB) xmb_bake();
     else orbit_bake();
     if (home_pick)
     {
@@ -584,17 +470,10 @@ static void arc_and_label()
     orbit_label();
 }
 
-static void tiles_all()
-{
-    tiles_dyn();
-    home_canister();
-}
-
 /* what the highlight moves over, for the style */
 static void home_dynamic_redo(const struct can_spot *s)
 {
-    if (home_style == HS_TILES) redo(T_X - 6, T_Y - 6, T_X + 4 * T_W + 3 * T_G + 6, FOS_H, tiles_all);
-    else if (home_style == HS_XMB) redo(0, 60, 470, FOS_H, xmb_dyn);
+    if (home_style == HS_XMB) redo(0, 60, 470, FOS_H, xmb_dyn);
     else
     {
         /* the arc: below the canister across the width, and the two ends that rise beside it */
@@ -608,7 +487,7 @@ void home_draw()
 {
     struct can_spot s;
     can_spot_get(&s);
-    int right = !home_pick && home_style != HS_TILES;      /* baking, shots left, battery */
+    int right = !home_pick;      /* baking, shots left, battery */
     if (ui_clobbered) home_full = 1;
     if (!home_full)
     {
@@ -623,8 +502,7 @@ void home_draw()
     ui_clobbered = 0;
     ui_damage_all();
     ui_bg_restore(0, 0, FOS_W, FOS_H);
-    if (home_style == HS_TILES) tiles_dyn();
-    else if (home_style == HS_XMB) xmb_dyn();
+    if (home_style == HS_XMB) xmb_dyn();
     else { arc_and_label(); orbit_arc(); }
     home_canister();
     if (right) ui_status_right();
@@ -687,7 +565,7 @@ static const struct item system_items[] =
     { "Grain", IT_CHOICE, FS_GRAIN, effect_choices, 4, "Film grain baked into new pictures (mid tones most). The review does not show it." },
     { "Halation", IT_CHOICE, FS_HALATION, effect_choices, 4, "A warm glow around bright areas, baked into new pictures. Slower bakes." },
     { "Theme", IT_CHOICE, FS_THEME, theme_choices, 3, "The colour of the Home and Film menus and their accents." },
-    { "Home style", IT_ACTION, ACT_HOME_STYLE, 0, 0, "See the Home styles live and choose one: orbit, live tiles or a PlayStation-style bar." },
+    { "Home style", IT_ACTION, ACT_HOME_STYLE, 0, 0, "See the Home styles live and choose one: orbit or a PlayStation-style bar." },
     { "PLAY shows prints only", IT_TOGGLE, FS_PLAYLOCK, 0, 0, "Canon's playback would show frames the darkroom hasn't developed." },
     { "Re-apply film settings", IT_ACTION, FA_REAPPLY, 0, 0, "After changing picture style, white balance or ISO by hand." },
     { "Canon menu", IT_ACTION, FA_CANON_MENU, 0, 0, "Leave and open the camera's own menu (format card, RAW...)." },

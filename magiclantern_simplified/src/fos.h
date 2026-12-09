@@ -114,7 +114,7 @@ enum
     FS_PLATE_STYLE,             /* its look: 0 classic, 1 modern */
     FS_LVUI,                    /* the modern LiveView screen (cards over the picture), when the style is modern */
     FS_GRAIN, FS_HALATION,      /* baked looks: 0 off, 1 light, 2 medium, 3 strong */
-    FS_HOMESTYLE,               /* Home: 0 orbit, 1 live tiles, 2 PlayStation bar; -1 not chosen yet */
+    FS_HOMESTYLE,               /* Home: 0 orbit, 1 PlayStation bar; -1 not chosen yet */
     FS_COUNT
 };
 #define FOS_SCR_STEPS 6
